@@ -20,11 +20,17 @@ struct KeyboardTest {
         layout.show(.numbers)
         assert(layout.rows[0] == "1234567890" && layout.insert("1") == "1")
         layout.show(.symbols)
+        layout.toggleFunctionKeys()
+        assert(layout.showsFunctionKeys && layout.rows.isEmpty)
+        layout.toggleFunctionKeys()
         assert(layout.rows[0] == "[]{}#%^*+=" && layout.insert("@") == "@")
+        layout.toggleFunctionKeys()
         assert(layout.insert(" ") == " " && layout.page == .letters)
+        assert(!layout.showsFunctionKeys)
         layout.toggleCapsLock()
+        layout.toggleFunctionKeys()
         layout.reset()
-        assert(layout.page == .letters && layout.shift == .off)
+        assert(layout.page == .letters && layout.shift == .off && !layout.showsFunctionKeys)
         print("Factorio keyboard layout tests passed.")
     }
 }

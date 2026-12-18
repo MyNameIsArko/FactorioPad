@@ -27,6 +27,8 @@ enum {
     FP_SDL_SCANCODE_ESCAPE    = 41,
     FP_SDL_SCANCODE_BACKSPACE = 42,
     FP_SDL_SCANCODE_TAB       = 43,
+    FP_SDL_SCANCODE_F1        = 58,
+    FP_SDLK_SCANCODE_MASK     = 1 << 30,
 
     FP_SDL_MOUSEMOTION     = 0x400,
     FP_SDL_MOUSEBUTTONDOWN = 0x401,
@@ -712,6 +714,15 @@ FactorioKeyboardTab(void)
     }
 }
 
+
+void FactorioKeyboardFunctionKey(int32_t number)
+{
+    if (number < 1 || number > 12) return;
+    int32_t scancode = FP_SDL_SCANCODE_F1 + number - 1;
+    @synchronized (FPInputLock()) {
+        FPPushKey(scancode, FP_SDLK_SCANCODE_MASK | scancode);
+    }
+}
 
 void
 FactorioKeyboardSetModifierState(

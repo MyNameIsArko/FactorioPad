@@ -95,6 +95,19 @@ int main(void)
         NSCAssert(lastScancode == 43 && lastKeycode == '\t', @"Tab must move between fields");
         FactorioKeyboardReturn();
         NSCAssert(lastScancode == 40 && lastKeycode == '\r', @"Return must submit the field");
+        for (int number = 1; number <= 12; number++) {
+            [events removeAllObjects];
+            FactorioKeyboardFunctionKey(number);
+            NSCAssert(events.count == 2, @"Function keys must send no text");
+            FPSDLEvent down, up;
+            [events[0] getBytes:&down length:sizeof(down)];
+            [events[1] getBytes:&up length:sizeof(up)];
+            int code = 58 + number - 1;
+            NSCAssert(down.type == FP_SDL_KEYDOWN && up.type == FP_SDL_KEYUP &&
+                down.key.keysym.scancode == code && up.key.keysym.scancode == code &&
+                down.key.keysym.sym == (0x40000000 | code) && up.key.keysym.sym == down.key.keysym.sym,
+                @"Function keys must press and release the corresponding SDL key");
+        }
         expectTypedKey(@"k", 14, 'k', 0);
         expectTypedKey(@"K", 14, 'k', FP_KMOD_LSHIFT);
         expectTypedKey(@"`", 53, '`', 0);
