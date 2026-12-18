@@ -28,6 +28,9 @@ FactorioKeyboardReturn(void);
 FOUNDATION_EXPORT void
 FactorioKeyboardTab(void);
 
+FOUNDATION_EXPORT void
+FactorioKeyboardFunctionKey(int32_t number);
+
 NS_ASSUME_NONNULL_END
 
 #include <stdint.h>

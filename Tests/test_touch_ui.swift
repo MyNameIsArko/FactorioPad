@@ -6,6 +6,8 @@ func FactorioKeyboardTypeKey(_ text: String) { typedKeys.append(text) }
 func FactorioKeyboardBackspace() {}
 func FactorioKeyboardReturn() {}
 func FactorioKeyboardTab() {}
+private var functionKeys: [Int32] = []
+func FactorioKeyboardFunctionKey(_ number: Int32) { functionKeys.append(number) }
 
 private final class TestTouch: UITouch {
     var point = CGPoint.zero
@@ -32,6 +34,10 @@ private func testKeyboard() {
     tap("123")
     tap("#+=")
     tap("`")
+    tap("Function keys")
+    for number in 1...12 { tap("F\(number)") }
+    assert(functionKeys == Array(Int32(1)...12))
+    tap("Function keys")
     tap("~")
     tap("space")
     assert(typedKeys == ["k", "K", "`", "~", " "], "Keyboard buttons must send key taps, including console keys")

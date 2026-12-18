@@ -6,9 +6,11 @@ struct FactorioKeyboardLayout {
     static let symbolRows = ["[]{}#%^*+=", "_\\|~<>€£¥`", ".,?!'"]
     private(set) var page = Page.letters
     private(set) var shift = Shift.off
+    private(set) var showsFunctionKeys = false
     private var lastShiftTap: Double?
 
     var rows: [String] {
+        guard !showsFunctionKeys else { return [] }
         switch page {
         case .letters: return Self.letterRows.map { shift == .off ? $0 : $0.uppercased() }
         case .numbers: return Self.numberRows
@@ -31,7 +33,13 @@ struct FactorioKeyboardLayout {
         lastShiftTap = nil
     }
 
+    mutating func toggleFunctionKeys() {
+        showsFunctionKeys.toggle()
+        lastShiftTap = nil
+    }
+
     mutating func show(_ page: Page) {
+        showsFunctionKeys = false
         self.page = page
         if shift == .once { shift = .off }
         lastShiftTap = nil
@@ -40,7 +48,7 @@ struct FactorioKeyboardLayout {
     mutating func insert(_ text: String) -> String {
         let result = page == .letters ? (shift == .off ? text.lowercased() : text.uppercased()) : text
         if shift == .once { shift = .off }
-        if text == " " { page = .letters }
+        if text == " " { show(.letters) }
         lastShiftTap = nil
         return result
     }
@@ -107,6 +115,14 @@ final class FactorioOnScreenKeyboardView: UIView {
             rows.removeArrangedSubview(row)
             row.removeFromSuperview()
         }
+        if layout.showsFunctionKeys {
+            for group in [1...4, 5...8, 9...12] {
+                let keys = group.map { number in
+                    button("F\(number)") { FactorioKeyboardFunctionKey(Int32(number)) }
+                }
+                rows.addArrangedSubview(makeRow(keys, weights: [1, 1, 1, 1]))
+            }
+        }
         for (index, text) in layout.rows.enumerated() {
             var keys: [UIView] = text.map { character in
                 let text = String(character)
@@ -149,6 +165,14 @@ final class FactorioOnScreenKeyboardView: UIView {
             }
             rows.addArrangedSubview(makeRow(keys, weights: weights))
         }
+        let fn = button("Fn", label: "Function keys", special: true) { [weak self] in
+            self?.layout.toggleFunctionKeys()
+            self?.rebuildKeys()
+        }
+        if layout.showsFunctionKeys {
+            fn.backgroundColor = .systemBlue
+            fn.accessibilityTraits.insert(.selected)
+        }
         let hide = button("", label: "Hide keyboard", special: true) { [weak self] in self?.onClose?() }
         hide.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
         rows.addArrangedSubview(makeRow([
@@ -157,6 +181,7 @@ final class FactorioOnScreenKeyboardView: UIView {
                 self.layout.show(self.layout.page == .letters ? .numbers : .letters)
                 self.rebuildKeys()
             },
+            fn,
             button("space") { [weak self] in
                 self?.insertText(" ")
             },
@@ -165,7 +190,7 @@ final class FactorioOnScreenKeyboardView: UIView {
                 self?.onClose?()
             },
             hide
-        ], weights: [1.2, 5.6, 2.2, 1]))
+        ], weights: [1.2, 1.2, 4.4, 2.2, 1]))
     }
 
     private func insertText(_ text: String) {
