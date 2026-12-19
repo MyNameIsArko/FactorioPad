@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 
 // The keyboard bridge is outside this native interface test.
 private var typedKeys: [String] = []
@@ -112,7 +113,7 @@ private func testControls(_ controls: FactorioTouchControlsView) {
     let openingTools = actions.suffix(2)
     assert(openingTools.first!.0 == .build && !openingTools.first!.1 && openingTools.last!.0 == .more && !visible(build))
     assert(visible(groups) && all.filter { $0.accessibilityIdentifier?.hasPrefix("touch-") == true && visible($0) }.count == 6)
-    if !pad.frame.intersects(groups.superview!.superview!.frame) { assert(visible(pad)) }
+    if !pad.frame.intersects(groups.superview!.superview!.superview!.frame) { assert(visible(pad)) }
     groups.selectedSegmentIndex = 1
     groups.sendActions(for: .valueChanged)
     controls.layoutIfNeeded()
@@ -186,7 +187,7 @@ private func testControls(_ controls: FactorioTouchControlsView) {
         let utilities = all.filter { $0.accessibilityIdentifier?.hasPrefix("touch-") == true && visible($0) }
         assert(utilities.count == 3 && utilities.allSatisfy { $0.bounds.width >= 44 && $0.bounds.height >= 44 })
         assert(groups.bounds.width / CGFloat(groups.numberOfSegments) >= 44)
-        assert(groups.superview!.superview!.bounds.height == 128, "App controls must fit in a single row")
+        assert(groups.superview!.superview!.superview!.bounds.height == 128, "App controls must fit in a single row")
         button(action).sendActions(for: .touchUpInside)
         assert(!visible(groups), "App actions must dismiss Tools")
         if action == .keyboard { assert(actions.last!.0 == .keyboard && actions.last!.1) }
@@ -197,6 +198,51 @@ private func testControls(_ controls: FactorioTouchControlsView) {
     controls.onAction = nil
     controls.onAim = nil
     controls.onMovement = nil
+}
+
+private func testCustomControls() {
+    let controls = FactorioTouchControlsView(frame: CGRect(x: 0, y: 0, width: 1133, height: 744))
+    var profile = TouchProfile()
+    let tab = TouchTab(name: "Combat")
+    profile.tabs.append(tab)
+    let shortcut = TouchShortcut(name: "Radar", code: 61, modifiers: 65, hold: true)
+    let item = TouchItem(action: .rotate, location: .tab(tab.id), shortcut: shortcut)
+    profile.items.append(item)
+    profile.put(TouchItem(action: .more, location: .direct, opens: tab.id), in: .direct, bounds: controls.bounds)
+    for _ in 0..<8 { profile.items.append(TouchItem(action: .mine, location: .tab(tab.id))) }
+    controls.apply(profile)
+    controls.layoutIfNeeded()
+    func button(_ name: String) -> UIButton {
+        descendants(controls).compactMap { $0 as? UIButton }.first { $0.accessibilityLabel == name && visible($0) }!
+    }
+    var received: [Bool] = []
+    controls.onShortcut = { id, binding, down in
+        assert(id == item.id && binding == shortcut)
+        received.append(down)
+    }
+    button("Combat").sendActions(for: .touchUpInside)
+    controls.layoutIfNeeded()
+    let radar = button("Radar")
+    assert((radar.superview as! UIScrollView).contentSize.height > radar.superview!.bounds.height)
+    radar.sendActions(for: .touchDown)
+    var editing: Bool?
+    controls.onEdit = { editing = $0 }
+    button("Customize touch controls").sendActions(for: .touchUpInside)
+    assert(editing == false && received == [true, false])
+    radar.sendActions(for: .touchCancel)
+    assert(received.count == 2)
+
+    let craft = TouchCatalog.byID["craft-5"]!.shortcut(icon: "wrench.fill", bindings: [:])
+    profile.put(TouchItem(action: .rotate, location: .direct, shortcut: craft), in: .direct, bounds: controls.bounds)
+    controls.apply(profile)
+    controls.layoutIfNeeded()
+    button("Craft 5").sendActions(for: .touchUpInside)
+    assert(controls.targetShortcut == craft && controls.targetShortcut?.mouseButton == 3)
+    controls.reset()
+    assert(controls.targetShortcut == nil)
+    for group in TouchCatalog.groups {
+        assert(UIImage(systemName: group.icon) != nil, "Missing symbol for \(group.name)")
+    }
 }
 
 private final class PreviewController: UIViewController {
@@ -230,6 +276,7 @@ private final class PreviewController: UIViewController {
         UIView.setAnimationsEnabled(false)
         testKeyboard()
         testControls(controls)
+        testCustomControls()
         let all = descendants(controls)
         let mode = all.compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "pad-toggle" }!
         if controls.precision != !CommandLine.arguments.contains("--menus") { mode.sendActions(for: .touchUpInside) }
@@ -247,6 +294,13 @@ private final class PreviewController: UIViewController {
             canvas.drawHierarchy(in: canvas.bounds, afterScreenUpdates: true)
         }
         try! image.pngData()!.write(to: folder.appendingPathComponent("touch-ui-preview.png"))
+        if CommandLine.arguments.contains("--editor") {
+            let editor = UIHostingController(rootView: TouchEditor(pad: true) { [weak self] in
+                self?.dismiss(animated: false)
+            })
+            editor.modalPresentationStyle = .fullScreen
+            present(editor, animated: false)
+        }
         let result = folder.appendingPathComponent("touch-ui-passed.txt")
         try! "Native touch interface tests passed.\n".write(to: result, atomically: true, encoding: .utf8)
     }

@@ -23,6 +23,7 @@ PY
 test_sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 SDKROOT="$test_sdk" xcrun swiftc -sdk "$test_sdk" -target arm64-apple-ios17.0-simulator \
     "$project_dir/FactorioPad/FactorioOnScreenKeyboard.swift" "$project_dir/FactorioPad/FactorioTouchControls.swift" \
+    "$project_dir/FactorioPad/TouchProfile.swift" "$project_dir/FactorioPad/TouchCatalog.swift" "$project_dir/FactorioPad/TouchEditor.swift" \
     "$project_dir/Tests/test_touch_ui.swift" -o "$test_app/TouchTests"
 codesign --force --sign - "$test_app"
 xcrun simctl terminate "$test_device" dev.factoriopad.touch-ui-tests 2>/dev/null || true

@@ -64,6 +64,49 @@ import CoreGraphics
         assert(FactorioTouchAction.transferStack.targetModifiers == 0x0001)
         assert(FactorioTouchAction.transferAll.targetModifiers == 0x0040)
         assert(FactorioTouchAction.allCases.filter { $0.targetModifiers != nil } == [.transferStack, .transferAll])
+        let entries = TouchCatalog.groups.flatMap(\.entries)
+        assert(entries.count == 205 && Set(entries.map(\.id)).count == entries.count)
+        for entry in entries {
+            let input = entry.shortcut(icon: "keyboard", bindings: [:])
+            assert((input.code == 0) == entry.binding.isEmpty, "Unrecognized binding for \(entry.id)")
+        }
+        let overrides = TouchCatalog.bindings(in: "[controls]\n; cut=COMMAND + X\ncut=CONTROL + SHIFT + X\n[other]\ncut=F1")
+        assert(TouchCatalog.byID["cut"]!.shortcut(icon: "", bindings: overrides).chord == "Ctrl+Shift+X")
+        assert(TouchCatalog.byID["build-ghost"]!.shortcut(icon: "", bindings: [:]).mouseButton == 1)
+        assert(TouchCatalog.byID["craft-5"]!.shortcut(icon: "", bindings: [:]).mouseButton == 3)
+        assert(TouchCatalog.byID["cycle-quality-up"]!.shortcut(icon: "", bindings: [:]).wheel == 1)
+
+        var profile = TouchProfile()
+        let screen = sizes[3]
+        assert(profile.items(in: .pad).map(\.action) == FactorioTouchAction.primary)
+        assert(profile.items(in: .direct).map(\.action) == [.inventory, .more, .back])
+        assert(profile.items(in: .pad).map { profile.frame($0, in: screen) } == FactorioTouchLayout(safeBounds: screen).actions)
+        let tab = TouchTab(name: "My tools")
+        profile.tabs.append(tab)
+        let shortcut = TouchShortcut(name: "Debug", code: 61, modifiers: 65, hold: true)
+        assert(shortcut.chord == "Ctrl+Shift+F4" && shortcut.key.symbol == 0x4000003d)
+        assert(Set(TouchShortcut.keys.map(\.code)).count == TouchShortcut.keys.count)
+        let custom = TouchItem(action: .rotate, location: .pad, shortcut: shortcut)
+        profile.put(custom, in: .pad, bounds: screen)
+        let added = profile.items.last!
+        assert(profile.items(in: .pad).dropLast().allSatisfy {
+            !profile.frame($0, in: screen).intersects(profile.frame(added, in: screen))
+        })
+        for safe in sizes { assert(safe.contains(profile.frame(added, in: safe))) }
+        profile.put(added, in: .tab(tab.id), bounds: screen)
+        profile.put(TouchItem(action: .more, location: .direct, opens: tab.id), in: .direct, bounds: screen)
+        assert(profile.items(in: .tab(tab.id)).first?.shortcut == shortcut)
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defer { defaults.removeObject(forKey: TouchPresets.storageKey) }
+        let presets = TouchPresets(current: profile, saved: ["Custom": profile])
+        try! presets.save(to: defaults)
+        assert(TouchPresets.load(from: defaults).saved["Custom"] == profile)
+        profile.removeTab(tab.id)
+        assert(!profile.items.contains { $0.opens == tab.id || $0.location == .tab(tab.id) })
+        for tab in profile.tabs { profile.removeTab(tab.id) }
+        assert(profile.tabs.count == 1)
+        defaults.set(Data([0]), forKey: TouchPresets.storageKey)
+        assert(TouchPresets.load(from: defaults).current.tabs.count == 4)
         print("Factorio touch layout, movement, and shortcut tests passed.")
     }
 }

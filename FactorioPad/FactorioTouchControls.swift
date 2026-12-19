@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 
-enum FactorioTouchAction: String, CaseIterable {
+enum FactorioTouchAction: String, CaseIterable, Codable {
     case build, mine, rotate, pick, inventory, more
     case transferStack, transferAll, drop, shoot, pickup, map, research, alt, vehicle
     case copy, paste, undo, blueprints, deconstruct, upgrade, zoomIn, zoomOut, back, keyboard
@@ -57,7 +57,6 @@ enum FactorioTouchAction: String, CaseIterable {
         }
     }
 
-    // shortcut: default Factorio bindings only, add mapping support with the layout editor.
     var key: (code: Int32, symbol: Int32, modifiers: UInt16)? {
         switch self {
         case .rotate: return (21, 114, 0)
@@ -153,7 +152,7 @@ private final class FactorioTouchSegments: UISegmentedControl {
     override var canBecomeFocused: Bool { false }
 }
 
-private extension FactorioTouchAction {
+extension FactorioTouchAction {
     var symbol: String {
         switch self {
         case .build: return "hammer.fill"
@@ -211,20 +210,27 @@ final class FactorioTouchControlsView: UIView {
     var onAim: ((CGPoint) -> Void)?
     var onModeChange: (() -> Void)?
     var onHide: (() -> Void)?
+    var onEdit: ((Bool) -> Void)?
+    var onShortcut: ((UUID, TouchShortcut, Bool) -> Void)?
     var onHelp: (() -> Void)?
     private(set) var precision = false
     private(set) var targetAction: FactorioTouchAction?
+    private(set) var targetShortcut: TouchShortcut?
     private let stick = FactorioTouchStickView()
     private let modeButton = FactorioTouchOnlyButton(type: .system)
     private let targetButton = FactorioTouchOnlyButton(type: .system)
     private let palette = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
-    private let groups = FactorioTouchSegments(items: ["Build", "Items", "World", "App"])
+    private let groups = FactorioTouchSegments(items: [])
     private let closeButton = FactorioTouchOnlyButton(type: .custom)
     private let backdrop = UIControl()
-    private var buttons: [FactorioTouchAction: FactorioTouchActionButton] = [:]
-    private var paletteButtons: [FactorioTouchAction: FactorioTouchActionButton] = [:]
-    private var menuButtons: [FactorioTouchActionButton] = []
-    private var heldActions = Set<FactorioTouchAction>()
+    private let editButton = FactorioTouchOnlyButton(type: .system)
+    private let tabScroll = UIScrollView()
+    private let grid = UIScrollView()
+    private var profile = TouchPresets.load().current
+    private var buttons: [UUID: FactorioTouchActionButton] = [:]
+    private var heldActions: [FactorioTouchAction: Set<UUID>] = [:]
+    private var heldShortcuts: [UUID: TouchShortcut] = [:]
+    private var currentTab: TouchTab { profile.tabs[max(0, groups.selectedSegmentIndex)] }
     private let feedback = UISelectionFeedbackGenerator()
 
     override init(frame: CGRect) {
@@ -251,7 +257,8 @@ final class FactorioTouchControlsView: UIView {
         modeButton.configuration = modeConfiguration
         modeButton.accessibilityLabel = "On-screen pad"
         modeButton.accessibilityIdentifier = "pad-toggle"
-        modeButton.accessibilityHint = "Turn the movement pad and action buttons on or off."
+        modeButton.accessibilityHint = "Tap to toggle the pad. Hold to customize touch controls."
+        modeButton.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(editLayout)))
         modeButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.setPrecision(!self.precision)
@@ -271,38 +278,59 @@ final class FactorioTouchControlsView: UIView {
             self.clearTargetAction()
         }, for: .touchUpInside)
         addSubview(targetButton)
-        for action in FactorioTouchAction.primary {
-            let button = actionButton(action)
-            buttons[action] = button
-            addSubview(button)
-        }
-        for action in [FactorioTouchAction.inventory, .more, .back] {
-            let button = actionButton(action)
-            menuButtons.append(button)
-            addSubview(button)
-        }
         styleSurface(palette, radius: 18)
         palette.isHidden = true
         addSubview(palette)
-        groups.selectedSegmentIndex = 0
+        editButton.setImage(UIImage(systemName: "pencil"), for: .normal)
+        editButton.tintColor = touchAmber
+        editButton.accessibilityLabel = "Customize touch controls"
+        editButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.reset()
+            self.onEdit?(self.precision)
+        }, for: .touchUpInside)
+        palette.contentView.addSubview(editButton)
+        palette.contentView.addSubview(tabScroll)
+        palette.contentView.addSubview(grid)
+        grid.delaysContentTouches = false
         groups.selectedSegmentTintColor = UIColor.white.withAlphaComponent(0.16)
         groups.setTitleTextAttributes([.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 13, weight: .semibold)], for: .normal)
         groups.accessibilityLabel = "Tool group"
         groups.addAction(UIAction { [weak self] _ in self?.updatePalette() }, for: .valueChanged)
-        palette.contentView.addSubview(groups)
+        tabScroll.addSubview(groups)
         closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
         closeButton.tintColor = .white
         closeButton.accessibilityLabel = "Close tools"
         closeButton.addAction(UIAction { [weak self] _ in self?.showPalette(false) }, for: .touchUpInside)
         palette.contentView.addSubview(closeButton)
-        for action in Set(FactorioTouchAction.groups.flatMap { $0 }) {
-            let button = actionButton(action)
-            button.compact = true
-            paletteButtons[action] = button
-            palette.contentView.addSubview(button)
+        apply(profile)
+    }
+
+    func apply(_ value: TouchProfile) {
+        releaseHeldActions()
+        buttons.values.forEach { $0.removeFromSuperview() }
+        buttons.removeAll()
+        profile = value
+        groups.removeAllSegments()
+        for (index, tab) in profile.tabs.enumerated() {
+            groups.insertSegment(withTitle: tab.name, at: index, animated: false)
         }
+        groups.selectedSegmentIndex = 0
+        for item in profile.items {
+            let button = actionButton(item)
+            buttons[item.id] = button
+            if case .tab = item.location {
+                button.compact = true
+                grid.addSubview(button)
+            } else {
+                button.alpha = item.placement.opacity
+                insertSubview(button, belowSubview: palette)
+            }
+        }
+        stick.alpha = profile.stick.opacity
+        bringSubviewToFront(modeButton)
+        bringSubviewToFront(targetButton)
         updatePalette()
-        updateMode()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -314,43 +342,64 @@ final class FactorioTouchControlsView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let layout = FactorioTouchLayout(safeBounds: bounds.inset(by: safeAreaInsets))
-        if stick.frame != layout.stick { releaseHeldActions() }
+        let safe = bounds.inset(by: safeAreaInsets)
+        guard safe.width > 0, safe.height > 0 else { return }
+        let layout = FactorioTouchLayout(safeBounds: safe)
+        let stickFrame = profile.stick.frame(default: layout.stick, in: safe)
+        if stick.frame != stickFrame { releaseHeldActions() }
         backdrop.frame = bounds
-        stick.frame = layout.stick
-        modeButton.frame = layout.modeSwitch
+        stick.frame = stickFrame
+        modeButton.frame = profile.toggleFrame(in: safe)
         targetButton.frame = CGRect(x: layout.stick.minX, y: layout.stick.minY, width: layout.stick.width, height: 56)
-        for (action, frame) in zip(FactorioTouchAction.primary, layout.actions) { buttons[action]?.frame = frame }
-        for (button, frame) in zip(menuButtons, layout.menuActions) { button.frame = frame }
-        palette.frame = layout.panel
-        if FactorioTouchAction.groups[groups.selectedSegmentIndex].count <= 3 {
-            palette.frame = CGRect(x: layout.panel.minX, y: layout.panel.maxY - 128,
-                width: layout.panel.width, height: 128)
+        if targetButton.frame.intersects(modeButton.frame) {
+            targetButton.frame.origin.y = modeButton.frame.midY > safe.midY ? safe.minY : safe.maxY - 56
         }
-        groups.frame = CGRect(x: 8, y: 8, width: palette.bounds.width - 60, height: 44)
-        closeButton.frame = CGRect(x: palette.bounds.width - 48, y: 8, width: 44, height: 44)
-        let column = (palette.bounds.width - 16) / 3
-        for (index, action) in FactorioTouchAction.groups[groups.selectedSegmentIndex].enumerated() {
-            paletteButtons[action]?.frame = CGRect(x: 8 + CGFloat(index % 3) * column,
-                y: 64 + CGFloat(index / 3) * 56, width: column - 4, height: 52)
+        for item in profile.items where item.location == .pad || item.location == .direct {
+            buttons[item.id]?.frame = profile.frame(item, in: safe)
+        }
+        let visible = profile.items(in: .tab(currentTab.id))
+        let height: CGFloat = visible.count <= 3 ? 128 : 184
+        let width = min(safe.width - 12, layout.panel.width + 44)
+        palette.frame = CGRect(x: max(safe.minX, layout.panel.maxX - width), y: layout.panel.maxY - height,
+                               width: width, height: height)
+        editButton.frame = CGRect(x: 4, y: 8, width: 44, height: 44)
+        tabScroll.frame = CGRect(x: 48, y: 8, width: width - 96, height: 44)
+        let tabWidth = profile.tabs.map { max(54, ($0.name as NSString).size(withAttributes:
+            [.font: UIFont.systemFont(ofSize: 13, weight: .semibold)]).width + 16) }.max() ?? 54
+        groups.frame = CGRect(x: 0, y: 0, width: max(tabScroll.bounds.width, ceil(tabWidth) * CGFloat(profile.tabs.count)), height: 44)
+        tabScroll.contentSize = groups.bounds.size
+        closeButton.frame = CGRect(x: width - 48, y: 8, width: 44, height: 44)
+        grid.frame = CGRect(x: 8, y: 64, width: width - 16, height: height - 72)
+        let column = grid.bounds.width / 3
+        grid.contentSize = CGSize(width: grid.bounds.width, height: CGFloat((visible.count + 2) / 3) * 56)
+        for (index, item) in visible.enumerated() {
+            buttons[item.id]?.frame = CGRect(x: CGFloat(index % 3) * column,
+                y: CGFloat(index / 3) * 56, width: column - 4, height: 52)
         }
         updateMode()
     }
 
     func setSelected(_ action: FactorioTouchAction, _ selected: Bool) {
-        buttons[action]?.active = selected
-        paletteButtons[action]?.active = selected
-        for button in menuButtons where button.action == action { button.active = selected }
+        for item in profile.items where item.shortcut == nil && item.action == action {
+            buttons[item.id]?.active = selected
+        }
     }
 
     func clearTargetAction() {
         if let targetAction { setSelected(targetAction, false) }
         targetAction = nil
+        targetShortcut = nil
         updateMode()
     }
 
     func releaseHeldActions() {
-        for action in Array(heldActions) { release(action) }
+        for action in heldActions.keys { onAction?(action, false); setSelected(action, false) }
+        heldActions.removeAll()
+        for (id, shortcut) in heldShortcuts {
+            onShortcut?(id, shortcut, false)
+            buttons[id]?.active = false
+        }
+        heldShortcuts.removeAll()
         stick.reset()
     }
 
@@ -359,6 +408,12 @@ final class FactorioTouchControlsView: UIView {
         showPalette(false)
         clearTargetAction()
         setSelected(.more, false)
+    }
+
+    @objc private func editLayout(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        reset()
+        onEdit?(precision)
     }
 
     private func setPrecision(_ enabled: Bool) {
@@ -374,8 +429,15 @@ final class FactorioTouchControlsView: UIView {
     private func updateMode() {
         let toolsOpen = !palette.isHidden
         stick.isHidden = !precision || (toolsOpen && stick.frame.intersects(palette.frame))
-        buttons.values.forEach { $0.isHidden = !precision || toolsOpen }
-        menuButtons.forEach { $0.isHidden = precision || toolsOpen }
+        for item in profile.items {
+            let shown: Bool
+            switch item.location {
+            case .pad: shown = precision && !toolsOpen
+            case .direct: shown = !precision && !toolsOpen
+            case .tab(let id): shown = toolsOpen && id == currentTab.id
+            }
+            buttons[item.id]?.isHidden = !shown
+        }
         modeButton.isHidden = toolsOpen
         modeButton.isSelected = precision
         modeButton.configuration?.image = UIImage(systemName: precision ? "dpad.fill" : "dpad")
@@ -383,16 +445,15 @@ final class FactorioTouchControlsView: UIView {
         modeButton.backgroundColor = precision ? touchAmber.withAlphaComponent(0.24) : touchSurface
         modeButton.layer.borderColor = precision ? touchAmber.cgColor : UIColor.white.withAlphaComponent(0.13).cgColor
         modeButton.accessibilityValue = precision ? "On" : "Off"
-        targetButton.isHidden = toolsOpen || targetAction == nil
-        targetButton.setTitle(targetAction.map { "\($0.title)\nTap item or cancel" }, for: .normal)
-        targetButton.accessibilityLabel = targetAction.map { "Cancel \($0.title)" }
+        let target = targetAction?.title ?? targetShortcut?.title
+        targetButton.isHidden = toolsOpen || target == nil
+        targetButton.setTitle(target.map { "\($0)\nTap item or cancel" }, for: .normal)
+        targetButton.accessibilityLabel = target.map { "Cancel \($0)" }
     }
 
     private func showPalette(_ visible: Bool) {
-        if visible { releaseHeldActions(); clearTargetAction(); onAction?(.more, true) }
-        else {
-            for action in Array(heldActions) where FactorioTouchAction.groups.flatMap({ $0 }).contains(action) { release(action) }
-        }
+        if visible || !palette.isHidden { releaseHeldActions() }
+        if visible { clearTargetAction(); onAction?(.more, true) }
         palette.isHidden = !visible
         backdrop.isHidden = !visible
         setSelected(.more, visible)
@@ -401,14 +462,48 @@ final class FactorioTouchControlsView: UIView {
     }
 
     private func updatePalette() {
-        let visible = Set(FactorioTouchAction.groups[groups.selectedSegmentIndex])
-        for action in Array(heldActions) { release(action) }
-        for (action, button) in paletteButtons { button.isHidden = !visible.contains(action) }
+        releaseHeldActions()
+        grid.contentOffset = .zero
+        updateMode()
         setNeedsLayout()
     }
 
-    private func actionButton(_ action: FactorioTouchAction) -> FactorioTouchActionButton {
+    private func actionButton(_ item: TouchItem) -> FactorioTouchActionButton {
+        let action = item.action
         let button = FactorioTouchActionButton(action: action)
+        if let shortcut = item.shortcut {
+            button.configure(shortcut.title, icon: shortcut.icon)
+            button.accessibilityHint = (shortcut.hold ? "Hold " : "Tap ") + shortcut.chord
+            if shortcut.hold {
+                if shortcut.mouseButton != nil || shortcut.catalogID == "shoot-selected" {
+                    button.onDrag = { [weak self] delta in
+                        guard let self, self.heldShortcuts[item.id] != nil else { return }
+                        self.onAim?(delta)
+                    }
+                }
+                button.addAction(UIAction { [weak self] _ in self?.shortcut(item, true) }, for: .touchDown)
+                button.addAction(UIAction { [weak self] _ in self?.shortcut(item, false) },
+                                 for: [.touchUpInside, .touchUpOutside, .touchCancel])
+                button.onAccessibilityActivate = { [weak self] in self?.shortcut(item, true); self?.shortcut(item, false) }
+            } else {
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    if !self.precision && shortcut.mouseButton != nil {
+                        self.setPrecision(false)
+                        self.targetShortcut = shortcut
+                        self.updateMode()
+                        return
+                    }
+                    self.onShortcut?(item.id, shortcut, true)
+                    if shortcut.catalogID == "toggle-map" { self.setPrecision(false) }
+                    else if shortcut.wheel == 0 { self.showPalette(false) }
+                }, for: .touchUpInside)
+            }
+            return button
+        }
+        if let id = item.opens, let tab = profile.tabs.first(where: { $0.id == id }) {
+            button.configure(tab.name, icon: action.symbol)
+        }
         button.accessibilityHint = action.held ? "Hold to act. Release to stop." : "Uses the default Factorio binding."
         if action == .keyboard { button.accessibilityHint = "Open the on-screen keyboard." }
         if action == .guide { button.accessibilityHint = "Show the touch and controller guide." }
@@ -419,24 +514,33 @@ final class FactorioTouchControlsView: UIView {
         }
         if [.build, .mine, .shoot].contains(action) {
             button.onDrag = { [weak self] delta in
-                guard let self, self.heldActions.contains(action) else { return }
+                guard let self, self.heldActions[action]?.contains(item.id) == true else { return }
                 self.onAim?(delta)
             }
             button.accessibilityHint = "Hold to act. Drag to aim while holding. Release to stop."
         }
         if action.held {
-            button.addAction(UIAction { [weak self] _ in self?.press(action) }, for: .touchDown)
-            button.addAction(UIAction { [weak self] _ in self?.release(action) }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
-            button.onAccessibilityActivate = { [weak self] in self?.press(action); self?.release(action) }
+            button.addAction(UIAction { [weak self] _ in self?.press(item) }, for: .touchDown)
+            button.addAction(UIAction { [weak self] _ in self?.release(item) }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            button.onAccessibilityActivate = { [weak self] in self?.press(item); self?.release(item) }
             button.accessibilityCustomActions = [
-                UIAccessibilityCustomAction(name: "Hold \(action.title)") { [weak self] _ in self?.press(action); return true },
-                UIAccessibilityCustomAction(name: "Stop \(action.title)") { [weak self] _ in self?.release(action); return true }
+                UIAccessibilityCustomAction(name: "Hold \(action.title)") { [weak self] _ in self?.press(item); return true },
+                UIAccessibilityCustomAction(name: "Stop \(action.title)") { [weak self] _ in self?.release(item); return true }
             ]
         } else {
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 self.feedback.selectionChanged()
-                if action == .more { self.showPalette(self.palette.isHidden) }
+                if action == .more {
+                    if let id = item.opens, let index = self.profile.tabs.firstIndex(where: { $0.id == id }) {
+                        self.groups.selectedSegmentIndex = index
+                        self.updatePalette()
+                        self.layoutIfNeeded()
+                        let width = self.groups.bounds.width / CGFloat(self.profile.tabs.count)
+                        self.tabScroll.scrollRectToVisible(CGRect(x: width * CGFloat(index), y: 0, width: width, height: 44), animated: false)
+                    }
+                    self.showPalette(true)
+                }
                 else {
                     self.onAction?(action, true)
                     if action.targetModifiers != nil {
@@ -455,15 +559,25 @@ final class FactorioTouchControlsView: UIView {
         return button
     }
 
-    private func press(_ action: FactorioTouchAction) {
-        guard heldActions.insert(action).inserted else { return }
+    private func shortcut(_ item: TouchItem, _ down: Bool) {
+        guard let shortcut = item.shortcut, down != (heldShortcuts[item.id] != nil) else { return }
+        heldShortcuts[item.id] = down ? shortcut : nil
+        buttons[item.id]?.active = down
+        onShortcut?(item.id, shortcut, down)
+    }
+
+    private func press(_ item: TouchItem) {
+        let action = item.action
+        guard heldActions[action, default: []].insert(item.id).inserted, heldActions[action]?.count == 1 else { return }
         setSelected(action, true)
         feedback.selectionChanged()
         onAction?(action, true)
     }
 
-    private func release(_ action: FactorioTouchAction) {
-        guard heldActions.remove(action) != nil else { return }
+    private func release(_ item: TouchItem) {
+        let action = item.action
+        guard heldActions[action]?.remove(item.id) != nil, heldActions[action]?.isEmpty == true else { return }
+        heldActions[action] = nil
         setSelected(action, false)
         onAction?(action, false)
     }
@@ -516,11 +630,19 @@ private final class FactorioTouchActionButton: UIButton {
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = compact ? 12 : bounds.width / 2
-        let large = action == .build
+        let large = action == .build && bounds.height > 55
         let small = bounds.height < 50
         glyph.frame = CGRect(x: 10, y: large ? 9 : (small ? 4 : 7), width: bounds.width - 20,
             height: large ? (bounds.height >= 68 ? 27 : 23) : (small ? 17 : 21))
         caption.frame = CGRect(x: 2, y: bounds.height - 22, width: bounds.width - 4, height: 16)
+    }
+
+    func configure(_ title: String, icon: String) {
+        accessibilityLabel = title
+        caption.text = title
+        caption.adjustsFontSizeToFitWidth = true
+        caption.minimumScaleFactor = 0.75
+        glyph.image = UIImage(systemName: icon)
     }
 
     override func accessibilityActivate() -> Bool {
