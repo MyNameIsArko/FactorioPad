@@ -49,6 +49,7 @@ final class FactorioRootController: UIHostingController<FactorioLaunchView> {
 
 extension Notification.Name {
     static let factorioStopped = Notification.Name("FactorioStopped")
+    static let editTouchLayout = Notification.Name("EditTouchLayout")
     static let factorioControlsRequested = Notification.Name("FactorioControlsRequested")
 }
 
@@ -58,6 +59,7 @@ struct FactorioLaunchView: View {
     @AppStorage("FactorioGraphicsPreset") private var graphicsPreset = FactorioLoader.graphicsPreset
     @State private var stage = Stage.openingGame
     @State private var importProgress = 0.0
+    @State private var editingPad: Bool?
     @State private var showsControls = false
     @State private var showsSaves = false
     @State private var showsFolderPicker = false
@@ -69,17 +71,22 @@ struct FactorioLaunchView: View {
     var body: some View {
         Group {
             if stage == .playing {
-                FactorioMetalView(inputEnabled: !showsControls && !showsSaves && message == nil)
-                    .accessibilityHidden(showsControls || showsSaves)
+                FactorioMetalView(inputEnabled: editingPad == nil && !showsControls && !showsSaves && message == nil)
+                    .accessibilityHidden(editingPad != nil || showsControls || showsSaves)
                     .ignoresSafeArea()
                     .persistentSystemOverlays(.hidden)
                     .statusBarHidden(true)
                     .defersSystemGestures(on: [.bottom, .trailing])
                     .overlay {
-                        if showsControls {
+                        if let editingPad {
+                            TouchEditor(pad: editingPad) { self.editingPad = nil }
+                        } else if showsControls {
                             FactorioControlsView(onClose: { showsControls = false }, onSaves: {
                                 showsControls = false
                                 showsSaves = true
+                            }, onCustomize: {
+                                showsControls = false
+                                editingPad = true
                             }, logURL: FactorioLoader.startupLogURL(),
                                 nativeControllerActive: FactorioLoader.usesNativeController)
                         }
@@ -174,6 +181,9 @@ struct FactorioLaunchView: View {
         }
         .task {
             await importGame(from: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .editTouchLayout)) { event in
+            editingPad = event.object as? Bool
         }
         .onReceive(NotificationCenter.default.publisher(for: .factorioControlsRequested)) { _ in
             showsControls = true

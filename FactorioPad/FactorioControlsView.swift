@@ -40,6 +40,7 @@ struct FactorioControllerModePicker: View {
 struct FactorioControlsView: View {
     var onClose: () -> Void
     var onSaves: () -> Void
+    var onCustomize: (() -> Void)? = nil
     var logURL: URL? = nil
     var nativeControllerActive = false
     @State var gamepadConnected = GCController.controllers().contains { $0.extendedGamepad != nil }
@@ -123,7 +124,11 @@ struct FactorioControlsView: View {
                                 Text("For touch gameplay, save and restart the app with Standard selected.")
                                     .foregroundStyle(.orange)
                             }
-                            Text("Touch gameplay uses Standard controls. Tap the hand button to show or hide the default layout.")
+                            if let onCustomize, !nativeControllerActive {
+                                Button("Customize touch controls", systemImage: "slider.horizontal.3", action: onCustomize)
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            Text("Touch gameplay uses Standard controls. Tap the hand button to show or hide your layout.")
                             Text("Turn Pad on for the movement pad and action buttons. Drag on the game to aim. Turn Pad off to tap the game directly. Items keeps your current touch mode.")
                             Text("Hold and drag Build, Mine, or Fire to aim while acting. Release to stop. Pinch to zoom with Pad on.")
                             Text("Tap the Pad button above the movement pad to turn it on or off. The button stays highlighted while Pad is on.")
@@ -131,7 +136,7 @@ struct FactorioControlsView: View {
                             Text("Choose App in Tools for the keyboard, control guide, and hide control. After hiding the controls, tap the hand button near your left thumb to show them again.")
                             Text("In Tools → Items, choose Move stack or Move all, then tap an item. Move all transfers every item of that type. An empty slot transfers all items. Tap the action label to cancel.")
                             Text("In Tools → Items, tap Drop one to place one held item at the current cursor position. Hold to keep dropping. Release to stop.")
-                            Text("These controls use Factorio's default keyboard bindings. Custom bindings in Factorio can change their actions.")
+                            Text("Hold Pad or tap the pencil in Tools to edit your layout. Built-in actions use the default game bindings. Add a custom shortcut to match a changed key.")
                         }
                         .foregroundStyle(.secondary)
                     } else if nativeControllerActive {

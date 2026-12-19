@@ -39,11 +39,13 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
     private let touchControls = FactorioTouchControlsView()
     private let touchControlsButton = FactorioTouchOnlyButton(type: .system)
     private var lastAimPoint: CGPoint?
+    private var heldBindings: [UUID: TouchShortcut] = [:]
+    private var heldActionCodes = Set<Int32>()
     private var touchKeys = Set<Int32>()
     private var touchMovement = Set<Int32>()
     private var touchActions = Set<FactorioTouchAction>()
     private var directTouchModifiers: UInt16 = 0
-    private var directTouchHeld = false
+    private var directTouchButton: UInt8?
     private var legacyTouchHeld = false
     private var pinchScale: CGFloat = 1
     private var touchViewportSize = CGSize.zero
@@ -74,6 +76,10 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
             self.movePointer(to: CGPoint(x: origin.x + delta.x, y: origin.y + delta.y))
         }
         touchControls.onHide = { [weak self] in self?.toggleTouchControls() }
+        touchControls.onEdit = { pad in
+            NotificationCenter.default.post(name: .editTouchLayout, object: pad)
+        }
+        touchControls.onShortcut = { [weak self] in self?.touchShortcut($0, $1, pressed: $2) }
         touchControls.onHelp = { [weak self] in self?.requestControls() }
         addSubview(touchControls)
         addSubview(onScreenKeyboard)
@@ -178,6 +184,7 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
 
     private func setInputActive(_ applicationActive: Bool) {
         let active = applicationActive && inputEnabled
+        if active && !inputActive { touchControls.apply(TouchPresets.load().current) }
         inputActive = active
         nativePointerInteraction.isEnabled = active
         if !active { gameHidesNativePointer = false }
@@ -351,28 +358,66 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
         } else if touchKeys.remove(code) != nil { FactorioKeyboardTouchKeyUp(code, symbol) }
     }
 
-    private func touchMovementChanged(_ keys: Set<Int32>) {
-        guard inputActive || keys.isEmpty else { return }
+    // A movement key, a built-in hold and a custom button can own the same key.
+    private func keyHeld(_ code: Int32) -> Bool {
+        touchMovement.contains(code) || heldActionCodes.contains(code) || heldBindings.values.contains { $0.code == code }
+    }
+
+    private func touchShortcut(_ id: UUID, _ shortcut: TouchShortcut, pressed: Bool) {
+        guard inputActive || !pressed else { return }
         FactorioInputPerform {
-            for code in self.touchMovement.subtracting(keys) { self.setTouchKey(code, pressed: false) }
-            for code in keys.subtracting(self.touchMovement) { self.setTouchKey(code, pressed: true) }
-            self.touchMovement = keys
+            guard shortcut.code != 0 else { return }
+            if pressed {
+                if shortcut.hold { self.heldBindings[id] = shortcut }
+                self.setTouchModifiers(self.directTouchModifiers | shortcut.modifiers | shortcut.modifierKey)
+                if shortcut.wheel != 0 {
+                    FactorioMouseWheel(0, shortcut.wheel)
+                } else if let button = shortcut.mouseButton {
+                    self.updateTouchMouseButtons(tapping: button)
+                } else if shortcut.modifierKey == 0 {
+                    self.setTouchKey(shortcut.code, pressed: true, symbol: shortcut.key.symbol)
+                }
+                if shortcut.hold { return }
+            } else {
+                self.heldBindings[id] = nil
+            }
+            if shortcut.mouseButton != nil {
+                self.updateTouchMouseButtons()
+            } else if shortcut.code > 0 && shortcut.modifierKey == 0 && !self.keyHeld(shortcut.code) {
+                self.setTouchKey(shortcut.code, pressed: false, symbol: shortcut.key.symbol)
+            }
+            self.setTouchModifiers(self.directTouchModifiers)
         }
     }
 
-    private func setTouchModifiers(_ modifiers: UInt16) {
+    private func touchMovementChanged(_ keys: Set<Int32>) {
+        guard inputActive || keys.isEmpty else { return }
+        FactorioInputPerform {
+            let previous = self.touchMovement
+            self.touchMovement = keys
+            for code in previous.subtracting(keys) where !self.keyHeld(code) { self.setTouchKey(code, pressed: false) }
+            for code in keys.subtracting(previous) { self.setTouchKey(code, pressed: true) }
+        }
+    }
+
+    private func setTouchModifiers(_ base: UInt16) {
+        let modifiers = heldBindings.values.reduce(base) { $0 | $1.modifiers | $1.modifierKey }
         FactorioKeyboardSetTouchModifierState(modifiers)
-        for (mask, code) in [(UInt16(0x0001), Int32(225)), (0x0040, 224), (0x0100, 226)] {
+        for (mask, code) in [(UInt16(0x0001), Int32(225)), (0x0040, 224), (0x0100, 226), (0x0400, 227)] {
             setTouchKey(code, pressed: modifiers & mask != 0, symbol: 0x40000000 | code)
         }
         FactorioKeyboardSetTouchModifierState(modifiers)
     }
 
-    private func updateTouchMouseButtons() {
+    private func updateTouchMouseButtons(tapping: UInt8? = nil) {
         // This runs under the input lock, so it must not wait for the controller queue.
         let point = pointerPosition ?? CGPoint(x: bounds.midX, y: bounds.midY)
-        FactorioTouchMouseButton(1, directTouchHeld || touchActions.contains(.build), Int32(point.x.rounded()), Int32(point.y.rounded()))
-        FactorioTouchMouseButton(3, touchActions.contains(.mine), Int32(point.x.rounded()), Int32(point.y.rounded()))
+        for button in UInt8(1)...3 {
+            let down = button == tapping || button == directTouchButton ||
+                (button == 1 && touchActions.contains(.build)) || (button == 3 && touchActions.contains(.mine)) ||
+                heldBindings.values.contains { $0.mouseButton == button }
+            FactorioTouchMouseButton(button, down, Int32(point.x.rounded()), Int32(point.y.rounded()))
+        }
     }
 
     private func touchAction(_ action: FactorioTouchAction, pressed: Bool) {
@@ -383,11 +428,12 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
                 self.updateTouchMouseButtons()
             } else if let key = action.key {
                 if action.held {
-                    self.setTouchKey(key.code, pressed: pressed, symbol: key.symbol)
+                    if pressed { self.heldActionCodes.insert(key.code) } else { self.heldActionCodes.remove(key.code) }
+                    self.setTouchKey(key.code, pressed: self.keyHeld(key.code), symbol: key.symbol)
                 } else if pressed {
                     self.setTouchModifiers(self.directTouchModifiers | key.modifiers)
                     self.setTouchKey(key.code, pressed: true, symbol: key.symbol)
-                    self.setTouchKey(key.code, pressed: false, symbol: key.symbol)
+                    if !self.keyHeld(key.code) { self.setTouchKey(key.code, pressed: false, symbol: key.symbol) }
                     self.setTouchModifiers(self.directTouchModifiers)
                 }
             } else if pressed && (action == .zoomIn || action == .zoomOut) {
@@ -401,7 +447,9 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
     private func releaseTouchInput() {
         touchControls.reset()
         FactorioInputPerform {
-            self.directTouchHeld = false
+            self.directTouchButton = nil
+            self.heldBindings.removeAll()
+            self.heldActionCodes.removeAll()
             self.touchActions.removeAll()
             self.updateTouchMouseButtons()
             self.directTouchModifiers = 0
@@ -417,7 +465,7 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
         primaryTouch = nil
         lastAimPoint = nil
         FactorioInputPerform {
-            self.directTouchHeld = false
+            self.directTouchButton = nil
             self.updateTouchMouseButtons()
             self.directTouchModifiers = 0
             self.setTouchModifiers(0)
@@ -658,9 +706,9 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
             if !touchControls.precision {
                 movePointer(to: touch.location(in: self))
                 FactorioInputPerform {
-                    self.directTouchModifiers = self.touchControls.targetAction?.targetModifiers ?? 0
+                    self.directTouchModifiers = self.touchControls.targetShortcut?.modifiers ?? self.touchControls.targetAction?.targetModifiers ?? 0
                     self.setTouchModifiers(self.directTouchModifiers)
-                    self.directTouchHeld = true
+                    self.directTouchButton = self.touchControls.targetShortcut?.mouseButton ?? 1
                     self.updateTouchMouseButtons()
                 }
             }
@@ -701,7 +749,7 @@ final class FactorioHostUIView: UIView, UIGestureRecognizerDelegate, UIPointerIn
         if !touchControls.isHidden {
             if !touchControls.precision && directTouchModifiers == 0 { movePointer(to: primaryTouch.location(in: self)) }
             FactorioInputPerform {
-                self.directTouchHeld = false
+                self.directTouchButton = nil
                 self.updateTouchMouseButtons()
                 self.directTouchModifiers = 0
                 self.setTouchModifiers(0)

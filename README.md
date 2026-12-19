@@ -38,6 +38,14 @@ Keep your generated IPA private because it contains your Factorio executable.
 - Tap the keyboard button to type. Hold it to see the guide for your current controls.
 - Full-screen play keeps a connected mouse pointer inside the game.
 
+## Customize touch controls
+
+1. In Standard mode, open Tools and tap the pencil, or hold the Pad button.
+2. Choose Pad on or Pad off to edit that screen. Drag a button to move it, drop it on another to swap, or drop it on Tools to choose a tab.
+3. Tap a button to change its action, size, opacity or location. Use Add button for a game action, a menu shortcut or a custom key combination. Search by action, category or key. The picker reads saved game bindings when you open it. For an unbound action, choose a key and assign that same key in Factorio.
+4. Open Menus to organize tabs and their buttons. The layout options menu lets you mirror both screens, manage presets or reset to defaults.
+5. Tap Done in the main editor to save on this device. Cancel discards the session, including preset changes.
+
 ## Share saves through iCloud
 
 Use the same iCloud Drive folder to share saves between your iPhone and iPad:
