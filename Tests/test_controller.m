@@ -37,14 +37,19 @@ int main(void)
     @autoreleasepool {
         gControllerQueue = dispatch_queue_create("FactorioPad.ControllerTest", DISPATCH_QUEUE_SERIAL);
         GCController *controller = [GCController controllerWithExtendedGamepad];
+        GCExtendedGamepad *pad = controller.extendedGamepad;
+        pad.buttonOptions.preferredSystemGestureState = GCSystemGestureStateEnabled;
         gEmulateController = NO;
         FPInstallController(controller);
+        NSCAssert(pad.buttonOptions.preferredSystemGestureState == GCSystemGestureStateEnabled,
+            @"native mode must leave View system gestures unchanged");
         NSCAssert(!gCurrentController && !controller.extendedGamepad.buttonA.pressedChangedHandler &&
             !controller.extendedGamepad.leftThumbstick.valueChangedHandler,
             @"native mode must leave the controller to SDL");
         gEmulateController = YES;
         FPInstallController(controller);
-        GCExtendedGamepad *pad = controller.extendedGamepad;
+        NSCAssert(pad.buttonOptions.preferredSystemGestureState == GCSystemGestureStateDisabled,
+            @"standard mode must request direct View input for the map and shoulder shortcuts");
         dispatch_sync(gControllerQueue, ^{
             pad.leftThumbstick.valueChangedHandler(pad.leftThumbstick, 1.0f, 1.0f);
             pad.buttonA.pressedChangedHandler(pad.buttonA, 1.0f, YES);
