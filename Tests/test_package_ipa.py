@@ -15,25 +15,37 @@ import shutil
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Tools"))
+from patch_factorio import METAL_APPLE7_CHECK, patch_metal_family
 from package_ipa import MARKER, app_prefix, arm64_slice, check_template_version, make_template, package, package_dmg, remove_signature
 from patch_factorio import CPU_TYPE_ARM64, MH_MAGIC_64, MH_DYLIB, LC_ID_DYLIB, TRANSPARENT_TEXTURE, patch_transparent_texture, SPRITE_MASK_FORMATS, patch_sprite_mask_formats, TERRAIN_EFFECT_FORMAT, patch_terrain_effect_format
 
 
+METAL_OFFSET = 0x2000
+
+
 def executable():
     pagezero = struct.pack("<II16sQQQQIIII", 0x19, 72, b"__PAGEZERO", 0, 0x100000000, 0, 0, 0, 0, 0, 0)
-    text = struct.pack("<II16sQQQQIIII", 0x19, 152, b"__TEXT", 0x100000000, 4096, 0, 4096, 7, 5, 1, 0)
+    text = struct.pack("<II16sQQQQIIII", 0x19, 152, b"__TEXT", 0x100000000, 65536, 0, 65536, 7, 5, 1, 0)
     section = bytearray(80)
     struct.pack_into("<I", section, 48, 1024)
     build = struct.pack("<IIIIII", 0x32, 24, 1, 17 << 16, 17 << 16, 0)
     signature = struct.pack("<IIII", 0x1D, 16, 2048, 16)
     commands = pagezero + text + section + build + signature
-    data = bytearray(4096)
+    data = bytearray(65536)
     struct.pack_into("<IIIIIIII", data, 0, MH_MAGIC_64, CPU_TYPE_ARM64, 0, 2, 4, len(commands), 0, 0)
     data[32:32 + len(commands)] = commands
     data[1024:1041] = b"/etc/ssl/cert.pem\0"
     data[1088:1088 + len(TRANSPARENT_TEXTURE)] = TRANSPARENT_TEXTURE
     data[1216:1216 + len(SPRITE_MASK_FORMATS)] = SPRITE_MASK_FORMATS
     data[1344:1344 + len(TERRAIN_EFFECT_FORMAT)] = TERRAIN_EFFECT_FORMAT
+    base = METAL_OFFSET
+    data[base:base + len(METAL_APPLE7_CHECK)] = METAL_APPLE7_CHECK
+    struct.pack_into("<3I", data, base - 0xD6C, 0x9400045B, 0xF901C660, 0xF901CA61)
+    struct.pack_into("<3I", data, base + 0x480, 0x52807DE2, 0x94706F12, 0xB9001FE0)
+    struct.pack_into("<I", data, base - 0xA30, 0x394DCA6A)
+    for pos in (0xC878, 0xC8D4, 0xC930):
+        struct.pack_into("<I", data, base + pos, 0x394DCEA8)
+    struct.pack_into("<I", data, base + 0xC984, 0x394DCAA8)
     return bytes(data)
 
 
@@ -55,13 +67,24 @@ def rejected(action):
 
 def main():
     # Missing patterns are optional. Ambiguous or unaligned matches remain unsafe.
-    for patcher in (patch_transparent_texture, patch_sprite_mask_formats, patch_terrain_effect_format):
+    for patcher in (patch_metal_family, patch_transparent_texture, patch_sprite_mask_formats, patch_terrain_effect_format):
         unknown = bytearray(b"different executable instructions")
         before = bytes(unknown)
         warning = io.StringIO()
         with contextlib.redirect_stdout(warning):
             patcher(unknown)
         assert unknown == before and "[warning]" in warning.getvalue()
+    for invalid in (bytearray(METAL_APPLE7_CHECK * 2), bytearray(b"x" + METAL_APPLE7_CHECK)):
+        before = bytes(invalid)
+        rejected(lambda: patch_metal_family(invalid))
+        assert invalid == before
+    for pos in (-0xD6C, 0x480, -0xA30, 0xC878, 0xC8D4, 0xC930, 0xC984):
+        metal = bytearray(executable())
+        metal[METAL_OFFSET + pos] ^= 1
+        before = bytes(metal)
+        with contextlib.redirect_stdout(io.StringIO()):
+            patch_metal_family(metal)
+        assert metal == before  # Never lower the GPU gate without the fallback.
     for invalid in (bytearray(TRANSPARENT_TEXTURE * 2), bytearray(b"x" + TRANSPARENT_TEXTURE)):
         before = bytes(invalid)
         rejected(lambda: patch_transparent_texture(invalid))
@@ -165,6 +188,12 @@ def main():
             assert info["UIFileSharingEnabled"] and info["LSSupportsOpeningDocumentsInPlace"]
             assert info["CFBundleShortVersionString"] == "3.4.5", "Personal IPAs must keep the app version, not the game version"
             binary = archive.read(prefix + "Frameworks/FactorioGuest.framework/FactorioGuest")
+            assert struct.unpack_from("<I", binary, METAL_OFFSET + 12)[0] == 0x52807DC2
+            assert struct.unpack_from("<I", binary, METAL_OFFSET + 0x480)[0] == 0x52807DE2
+            for pos in (-0xA30, 0xC878, 0xC8D4, 0xC930, 0xC984):
+                load, = struct.unpack_from("<I", binary, METAL_OFFSET + pos)
+                original, = struct.unpack_from("<I", thin, METAL_OFFSET + pos)
+                assert load == (original & ~(0xFFF << 10)) | (0x390 << 10)
             assert struct.unpack_from("<I", binary, 12)[0] == MH_DYLIB
             assert struct.unpack_from("<12I", binary, 1216) == instructions
             assert SPRITE_MASK_FORMATS not in binary

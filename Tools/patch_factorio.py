@@ -67,6 +67,49 @@ FRAMEWORK_RE = re.compile(
     r"([^/]+)$"
 )
 
+# Factorio 2.0.77 arm64, GraphicsInterfaceMetal::createMTLDevice.
+# Match the Apple7 query including its call target. Keep the preceding Mac1
+# check and all other Metal feature queries intact.
+METAL_APPLE7_CHECK = struct.pack("<8I",
+    0xB4000420, 0xAA1303E0, 0xAA1603E1, 0x52807DE2,
+    0x9470702F, 0x14000019, 0x35000515, 0xD2800013)
+
+
+# Offsets relative to METAL_APPLE7_CHECK in 2.0.77. The constructor stores
+# resolveMetalDeviceCapabilities' Apple7 result at +0x390. Use it instead
+# of the OS flags (+0x372/373) so Apple6 takes the existing ClampToZero path.
+METAL_SAMPLER_LOADS = {
+    -0xA30: (0x394DCA6A, 0x394E426A),  # startup log (ldrb w10, [x19, ...])
+    0xC878: (0x394DCEA8, 0x394E42A8),  # S (ldrb w8, [x21, ...])
+    0xC8D4: (0x394DCEA8, 0x394E42A8),  # T
+    0xC930: (0x394DCEA8, 0x394E42A8),  # R
+    0xC984: (0x394DCAA8, 0x394E42A8),  # setBorderColor:
+}
+
+
+def patch_metal_family(data: bytearray) -> None:
+    offset = data.find(METAL_APPLE7_CHECK)
+    if offset == -1:
+        print("[warning] Metal family check not found. Skipping experimental A13 support.")
+        return
+    if offset % 4:
+        raise RuntimeError("The Metal family check is not aligned.")
+    if data.find(METAL_APPLE7_CHECK, offset + 1) != -1:
+        raise RuntimeError("The Metal family check is ambiguous.")
+    # Verify the capability query, store and every consumer before allowing A13.
+    if (offset < 0xD6C or
+            data[offset - 0xD6C:offset - 0xD60] != struct.pack("<3I", 0x9400045B, 0xF901C660, 0xF901CA61) or
+            data[offset + 0x480:offset + 0x48C] != struct.pack("<3I", 0x52807DE2, 0x94706F12, 0xB9001FE0) or
+            any(data[offset + pos:offset + pos + 4] != struct.pack("<I", old)
+                for pos, (old, _) in METAL_SAMPLER_LOADS.items())):
+        print("[warning] Unexpected Metal sampler layout. Skipping experimental A13 support.")
+        return
+    for pos, (_, new) in METAL_SAMPLER_LOADS.items():
+        struct.pack_into("<I", data, offset + pos, new)
+    struct.pack_into("<I", data, offset + 3 * 4, 0x52807DC2)  # mov w2, #1006 (Apple6)
+    print("[patch] Metal GPU family: Apple7 -> Apple6 (experimental A13 support)")
+
+
 # Factorio 2.0.77 ResourceManager creates a transparent 4x4 BC3 placeholder.
 # Keep its zeroed 16-byte buffer, but use a 2x2 BGRA8 texture on iOS.
 TRANSPARENT_TEXTURE = struct.pack("<22I",
@@ -247,6 +290,7 @@ def patch(path):
         )
 
     patch_ca_bundle_path(data)
+    patch_metal_family(data)
     patch_transparent_texture(data)
     patch_sprite_mask_formats(data)
     patch_terrain_effect_format(data)
