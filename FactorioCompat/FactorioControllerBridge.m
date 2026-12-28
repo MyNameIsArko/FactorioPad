@@ -763,6 +763,8 @@ FPInstallController(
     // ---------------------------------------------------------
 
     if (pad.buttonOptions) {
+        // Ask iOS to deliver View directly instead of intercepting it for screen capture.
+        pad.buttonOptions.preferredSystemGestureState = GCSystemGestureStateDisabled;
         FPBindActionButton(pad.buttonOptions, FP_ACTION_VIEW);
     }
 
